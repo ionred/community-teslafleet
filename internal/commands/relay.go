@@ -52,6 +52,20 @@ type Entity struct {
 	// StateKey is the value_json key reflecting current state (switch/lock/number/
 	// cover). Empty → optimistic/write-only entity (HA assumes the commanded state).
 	StateKey string
+	// StateTmpl is a full value template for a switch/number/select whose state is
+	// a raw telemetry field needing translation. It must render None (HA: unknown)
+	// when the field is absent. Takes precedence over StateKey.
+	StateTmpl string
+}
+
+// levelTmpl maps a 0-3 heat level field onto seatLevels.
+func levelTmpl(field string) string {
+	return "{{ {0: 'off', 1: 'low', 2: 'medium', 3: 'high'}.get(value_json." + field + " | default(-1) | int(-1)) }}"
+}
+
+// enumTmpl maps a normalized enum field; keys and values are template literals.
+func enumTmpl(field, table string) string {
+	return "{{ {" + table + "}.get(value_json." + field + " | default('') | string) }}"
 }
 
 // Entities is the catalog of command entities published to HA and handled here.
@@ -76,10 +90,13 @@ func Entities(cfg config.Commands) []Entity {
 		// Switches.
 		{Key: "charging", Component: "switch", Name: "Charging", StateKey: "charging"},
 		{Key: "sentry", Component: "switch", Name: "Sentry mode", StateKey: "sentry"},
-		{Key: "steering_wheel_heater", Component: "switch", Name: "Steering wheel heater"},
-		{Key: "cabin_overheat", Component: "switch", Name: "Cabin overheat protection"},
+		{Key: "steering_wheel_heater", Component: "switch", Name: "Steering wheel heater",
+			StateTmpl: "{% set l = value_json.HvacSteeringWheelHeatLevel | default(-1) | int(-1) %}{{ none if l < 0 else 'ON' if l > 0 else 'OFF' }}"},
+		{Key: "cabin_overheat", Component: "switch", Name: "Cabin overheat protection",
+			StateTmpl: enumTmpl("CabinOverheatProtectionMode", "'On': 'ON', 'FanOnly': 'ON', 'Off': 'OFF'")},
 		{Key: "preconditioning_max", Component: "switch", Name: "Preconditioning (max)"},
-		{Key: "guest_mode", Component: "switch", Name: "Guest mode"},
+		{Key: "guest_mode", Component: "switch", Name: "Guest mode",
+			StateTmpl: enumTmpl("GuestModeEnabled", "'True': 'ON', 'False': 'OFF'")},
 		// Lock.
 		{Key: "lock", Component: "lock", Name: "Lock", StateKey: "locked"},
 		// Climate (proper thermostat entity: on/off + target temp + current temp).
@@ -91,14 +108,16 @@ func Entities(cfg config.Commands) []Entity {
 		{Key: "trunk", Component: "cover", Name: "Trunk", DeviceClass: "door", StateKey: "trunk"},
 		// Numbers.
 		{Key: "charge_limit", Component: "number", Name: "Charge limit", Min: 50, Max: 100, Step: 1, Unit: "%", StateKey: "charge_limit"},
-		{Key: "charging_amps", Component: "number", Name: "Charging amps", Min: 0, Max: 32, Step: 1, Unit: "A"},
-		// Selects (write-only/optimistic).
-		{Key: "climate_keeper", Component: "select", Name: "Climate keeper", Options: []string{"off", "keep", "dog", "camp"}},
-		{Key: "seat_heater_front_left", Component: "select", Name: "Seat heater front left", Options: seatLevels},
-		{Key: "seat_heater_front_right", Component: "select", Name: "Seat heater front right", Options: seatLevels},
-		{Key: "seat_heater_rear_left", Component: "select", Name: "Seat heater rear left", Options: seatLevels},
-		{Key: "seat_heater_rear_center", Component: "select", Name: "Seat heater rear center", Options: seatLevels},
-		{Key: "seat_heater_rear_right", Component: "select", Name: "Seat heater rear right", Options: seatLevels},
+		{Key: "charging_amps", Component: "number", Name: "Charging amps", Min: 0, Max: 48, Step: 1, Unit: "A",
+			StateTmpl: "{{ value_json.ChargeCurrentRequest | default(none) }}"},
+		// Selects. State comes from telemetry, so a change made in the car shows up.
+		{Key: "climate_keeper", Component: "select", Name: "Climate keeper", Options: []string{"off", "keep", "dog", "camp"},
+			StateTmpl: enumTmpl("ClimateKeeperMode", "'Off': 'off', 'On': 'keep', 'Dog': 'dog', 'Party': 'camp'")},
+		{Key: "seat_heater_front_left", Component: "select", Name: "Seat heater front left", Options: seatLevels, StateTmpl: levelTmpl("SeatHeaterLeft")},
+		{Key: "seat_heater_front_right", Component: "select", Name: "Seat heater front right", Options: seatLevels, StateTmpl: levelTmpl("SeatHeaterRight")},
+		{Key: "seat_heater_rear_left", Component: "select", Name: "Seat heater rear left", Options: seatLevels, StateTmpl: levelTmpl("SeatHeaterRearLeft")},
+		{Key: "seat_heater_rear_center", Component: "select", Name: "Seat heater rear center", Options: seatLevels, StateTmpl: levelTmpl("SeatHeaterRearCenter")},
+		{Key: "seat_heater_rear_right", Component: "select", Name: "Seat heater rear right", Options: seatLevels, StateTmpl: levelTmpl("SeatHeaterRearRight")},
 		// Software updates.
 		{Key: "software_update", Component: "update", Name: "Software update"},
 		{Key: "cancel_update", Component: "button", Name: "Cancel software update"},
